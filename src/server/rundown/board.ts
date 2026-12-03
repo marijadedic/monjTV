@@ -372,13 +372,17 @@ async function rebuildTodayPreservingPlaybackBody(
   if (savedYesterday) head.push(savedYesterday);
   head.push(rebuilt);
 
-  const drafted: BoardFile = { carriedInto: today, days: head };
-  await reflowSeries(drafted);
-
   const later = board.days.filter(
     (day) => day.date > today && inWindow(today, day.date),
   );
-  await writeBoard({ carriedInto: today, days: [...drafted.days, ...later] });
+  // Later days stay in this pass so yesterday matches the episode that actually airs next.
+  const drafted: BoardFile = {
+    carriedInto: today,
+    days: [...head, ...later],
+  };
+  await reflowSeries(drafted);
+
+  await writeBoard({ carriedInto: today, days: drafted.days });
   scheduleAheadRebuild(changedIds);
 
   return rebuilt;

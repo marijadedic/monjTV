@@ -10,6 +10,7 @@ import {
   joinOffset,
   keptForBlock,
   leftoverCarry,
+  leftoverStillActive,
   makeItem,
   maxPlayableSec,
   mergeOvernight,
@@ -122,6 +123,52 @@ describe("the part after midnight stays the same slot", () => {
     assert.deepEqual(
       leftoverCarry([started], week([late]), "mon", 60 * 60),
       [],
+    );
+  });
+
+  it("does not carry yesterday morning when the clock matches it today", () => {
+    const playlist = block({
+      id: "day",
+      mode: "playlist",
+      name: "Wednesday",
+      folder: "",
+      days: ["wed"],
+      start: "06:20",
+      end: "03:56",
+      lengthMin: 1296,
+    });
+    const morning = row({
+      blockId: "day",
+      path: "/shows/morning.mkv",
+      title: "Morning",
+      start: "06:20",
+      end: "06:41",
+      durationSec: 21 * 60,
+    });
+    const night = row({
+      blockId: "day",
+      path: "/films/night.mkv",
+      title: "Night",
+      start: "23:00",
+      end: "01:00",
+      durationSec: 2 * 3600,
+    });
+    const now = 6 * 3600 + 22 * 60;
+    assert.equal(
+      leftoverStillActive({ ...morning, overnight: true }, now, 60 * 60),
+      false,
+    );
+    assert.deepEqual(
+      leftoverCarry([morning, night], week([playlist]), "wed", now).map(
+        (item) => item.path,
+      ),
+      [],
+    );
+    assert.deepEqual(
+      leftoverCarry([morning, night], week([playlist]), "wed", 30 * 60).map(
+        (item) => item.path,
+      ),
+      ["/films/night.mkv"],
     );
   });
 

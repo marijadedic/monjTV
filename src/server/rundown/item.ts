@@ -58,15 +58,39 @@ export function blockLeftoverSec(
   return Math.max(0, leftover);
 }
 
-// True when this leftover is on now, or still starts later tonight.
+// True when this leftover is on now, or still starts later in the part after midnight.
 export function leftoverStillActive(
   item: RundownItem,
   now: number,
   leftoverEndSec: number,
 ): boolean {
-  if (itemCoversNow(item, now)) return true;
   const start = parseHm(item.start);
-  return start < leftoverEndSec && start > now;
+  const crossesMidnight = start + item.durationSec > DAY_SECONDS;
+  const startsAfterMidnight = start < leftoverEndSec;
+  if (!crossesMidnight && !startsAfterMidnight) return false;
+  if (itemCoversNow(item, now)) return true;
+  return startsAfterMidnight && start > now;
+}
+
+// The file that runs past midnight, then the files that follow it in that slot.
+// A start earlier than the slot's own start is the part after midnight.
+export function spillItems(
+  items: RundownItem[],
+  blockStartSec: number,
+): RundownItem[] {
+  const byStart = (a: RundownItem, b: RundownItem) =>
+    parseHm(a.start) - parseHm(b.start);
+  const sameDay = items
+    .filter((item) => parseHm(item.start) >= blockStartSec)
+    .sort(byStart);
+  const afterMidnight = items
+    .filter((item) => parseHm(item.start) < blockStartSec)
+    .sort(byStart);
+  const crossing = sameDay.findIndex(
+    (item) => parseHm(item.start) + item.durationSec > DAY_SECONDS,
+  );
+  if (crossing < 0) return afterMidnight;
+  return [...sameDay.slice(crossing), ...afterMidnight];
 }
 
 // Rows from yesterday that are still on after midnight.
@@ -77,18 +101,28 @@ export function leftoverCarry(
   now: number,
 ): RundownItem[] {
   const out: RundownItem[] = [];
+  const byBlock = new Map<string, RundownItem[]>();
   for (const item of items) {
     if (item.status === "done" || item.status === "skipped") continue;
-    const block = schedule.blocks.find((entry) => entry.id === item.blockId);
+    const rows = byBlock.get(item.blockId) ?? [];
+    rows.push(item);
+    byBlock.set(item.blockId, rows);
+  }
+
+  for (const [blockId, rows] of byBlock) {
+    const block = schedule.blocks.find((entry) => entry.id === blockId);
     if (!block?.days.includes(yesterday)) continue;
     const leftoverSec = blockLeftoverSec(block, yesterday, items);
     if (leftoverSec <= 0) continue;
-    const leftover = { ...item, overnight: true };
-    if (
-      item.status === "playing" ||
-      leftoverStillActive(leftover, now, leftoverSec)
-    ) {
-      out.push(leftover);
+    const blockStart = parseHm(windowOn(block, yesterday).start);
+    for (const item of spillItems(rows, blockStart)) {
+      const leftover = { ...item, overnight: true };
+      if (
+        item.status === "playing" ||
+        leftoverStillActive(leftover, now, leftoverSec)
+      ) {
+        out.push(leftover);
+      }
     }
   }
   return out;

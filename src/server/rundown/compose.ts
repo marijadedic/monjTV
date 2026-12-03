@@ -21,6 +21,7 @@ import {
   leftoverStillActive,
   sortRundown,
   sourceFolder,
+  spillItems,
 } from "./item.ts";
 import { itemsForWindow } from "./place.ts";
 import { cloneProgress } from "./picks.ts";
@@ -144,7 +145,7 @@ export async function buildRundown(
     const leftoverEndSec = blockLeftoverSec(block, yesterday, built);
     if (leftoverEndSec <= 0) continue;
 
-    for (const item of built) {
+    for (const item of spillItems(built, parseHm(placed.start))) {
       const leftover = { ...item, overnight: true };
       if (leftoverStillActive(leftover, now, leftoverEndSec))
         items.push(leftover);
