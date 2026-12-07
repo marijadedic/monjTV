@@ -128,8 +128,27 @@ export function leftoverCarry(
   return out;
 }
 
-// Overnight leftovers first, then the day's own rows by start time.
-export function sortRundown(items: RundownItem[]): RundownItem[] {
+// Seconds from this morning used to order a row. A start before the slot is after midnight.
+function airOrderSec(
+  item: RundownItem,
+  schedule: Schedule | undefined,
+  day: Day | undefined,
+): number {
+  const start = parseHm(item.start);
+  if (item.overnight || !schedule) return start;
+  const block = schedule.blocks.find((entry) => entry.id === item.blockId);
+  if (!block) return start;
+  const blockStart = parseHm(day ? windowOn(block, day).start : block.start);
+  if (start < blockStart) return start + DAY_SECONDS;
+  return start;
+}
+
+// Overnight leftovers first, then the day's own rows. A video after midnight stays last.
+export function sortRundown(
+  items: RundownItem[],
+  schedule?: Schedule,
+  day?: Day,
+): RundownItem[] {
   return items.slice().sort((a, b) => {
     const aOver = a.overnight ? 0 : 1;
     const bOver = b.overnight ? 0 : 1;
@@ -139,7 +158,7 @@ export function sortRundown(items: RundownItem[]): RundownItem[] {
       const bWrap = parseHm(b.start) + b.durationSec > DAY_SECONDS ? 0 : 1;
       if (aWrap !== bWrap) return aWrap - bWrap;
     }
-    return parseHm(a.start) - parseHm(b.start);
+    return airOrderSec(a, schedule, day) - airOrderSec(b, schedule, day);
   });
 }
 
@@ -158,15 +177,21 @@ export function keptForBlock(
 export function mergeOvernight(
   built: RundownItem[],
   carry: RundownItem[],
+  schedule?: Schedule,
+  day?: Day,
 ): RundownItem[] {
   if (carry.length === 0) return built;
   const carriedBlocks = new Set(carry.map((item) => item.blockId));
-  return sortRundown([
-    ...carry,
-    ...built.filter(
-      (item) => !item.overnight || !carriedBlocks.has(item.blockId),
-    ),
-  ]);
+  return sortRundown(
+    [
+      ...carry,
+      ...built.filter(
+        (item) => !item.overnight || !carriedBlocks.has(item.blockId),
+      ),
+    ],
+    schedule,
+    day,
+  );
 }
 
 // Next file after the last completed one, wrapping to the start.
@@ -257,16 +282,60 @@ export function plannedSpill(
 ): RundownItem[] {
   const day = weekdayOfKey(previous.date);
   const out: RundownItem[] = [];
+  const byBlock = new Map<string, RundownItem[]>();
   for (const item of previous.items) {
     if (item.overnight || item.status === "done" || item.status === "skipped")
       continue;
-    const block = schedule.blocks.find((entry) => entry.id === item.blockId);
+    const rows = byBlock.get(item.blockId) ?? [];
+    rows.push(item);
+    byBlock.set(item.blockId, rows);
+  }
+
+  for (const [blockId, rows] of byBlock) {
+    const block = schedule.blocks.find((entry) => entry.id === blockId);
     if (!block?.days.includes(day)) continue;
     if (blockLeftoverSec(block, day, previous.items) <= 0) continue;
-    if (parseHm(item.start) + item.durationSec <= DAY_SECONDS) continue;
-    out.push({ ...item, id: randomUUID(), overnight: true, status: "planned" });
+    const blockStart = parseHm(windowOn(block, day).start);
+    for (const item of spillItems(rows, blockStart)) {
+      out.push({
+        ...item,
+        id: randomUUID(),
+        overnight: true,
+        status: "planned",
+      });
+    }
   }
   return out;
+}
+
+// Place of this stacked video in the playlist. Unknown rows stay where they are.
+function playlistEntryIndex(block: ScheduleBlock, item: RundownItem): number {
+  if (!item.entryId) return Number.POSITIVE_INFINITY;
+  const index = (block.items ?? []).findIndex(
+    (entry) => entry.id === item.entryId,
+  );
+  return index === -1 ? Number.POSITIVE_INFINITY : index;
+}
+
+// Write start and end from a cursor. A stacked video keeps the pause after it.
+function layTimes(
+  items: RundownItem[],
+  cursorStart: number,
+  block: ScheduleBlock,
+  withGaps: boolean,
+): void {
+  let cursor = cursorStart;
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index];
+    item.start = formatHm(cursor);
+    item.end = formatHm(cursor + item.durationSec);
+    cursor += item.durationSec;
+    if (!withGaps || index === items.length - 1) continue;
+    const entry = block.items?.find(
+      (candidate) => candidate.id === item.entryId,
+    );
+    cursor += (entry?.gapAfterMin ?? 0) * 60;
+  }
 }
 
 // Recalculate start and end times for every item in a block.
@@ -281,21 +350,25 @@ export function recomputeBlockTimes(
   const todayItems = rundown.items.filter(
     (item) => item.blockId === block.id && !item.overnight,
   );
+  if (block.mode === "playlist" && (block.items?.length ?? 0) > 0) {
+    const ordered = todayItems
+      .slice()
+      .sort(
+        (a, b) => playlistEntryIndex(block, a) - playlistEntryIndex(block, b),
+      );
+    layTimes(ordered, parseHm(windowOn(block, day).start), block, true);
+    return;
+  }
   if (overnight.length) {
-    let cursor = parseHm(windowOn(block, prevDay(day)).start);
-    for (const item of overnight) {
-      item.start = formatHm(cursor);
-      item.end = formatHm(cursor + item.durationSec);
-      cursor += item.durationSec;
-    }
+    layTimes(
+      overnight,
+      parseHm(windowOn(block, prevDay(day)).start),
+      block,
+      false,
+    );
   }
   if (todayItems.length) {
-    let cursor = parseHm(windowOn(block, day).start);
-    for (const item of todayItems) {
-      item.start = formatHm(cursor);
-      item.end = formatHm(cursor + item.durationSec);
-      cursor += item.durationSec;
-    }
+    layTimes(todayItems, parseHm(windowOn(block, day).start), block, false);
   }
 }
 

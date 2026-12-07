@@ -585,12 +585,17 @@ function nextPlannedStart(today: TodayRundown, now: number): number | null {
   return wake;
 }
 
-function hasStarted(item: RundownItem, now: number): boolean {
+function hasStarted(
+  item: RundownItem,
+  now: number,
+  blockStartSec?: number,
+): boolean {
   const start = parseHm(item.start);
   if (item.overnight) {
     if (start + item.durationSec > DAY_SECONDS) return true;
     return now >= start;
   }
+  if (blockStartSec != null && start < blockStartSec) return false;
   return now >= start;
 }
 
@@ -612,7 +617,9 @@ async function playNow(): Promise<void> {
   let changed = false;
   for (const item of today.items) {
     if (item.status !== "planned" || item.id === air?.id) continue;
-    if (!hasStarted(item, now)) continue;
+    const block = schedule.blocks.find((entry) => entry.id === item.blockId);
+    const blockStart = block ? parseHm(windowOn(block, day).start) : undefined;
+    if (!hasStarted(item, now, blockStart)) continue;
     item.status = "skipped";
     provisionalSkips.push(item.id);
     changed = true;
@@ -666,13 +673,22 @@ function nextPlaylistItem(
 ): RundownItem | null {
   const block = schedule.blocks.find((entry) => entry.id === current.blockId);
   if (block?.mode !== "playlist") return null;
+  const blockStart = parseHm(windowOn(block, weekday()).start);
   const siblings = today.items
     .filter(
       (item) =>
         item.blockId === current.blockId &&
         Boolean(item.overnight) === Boolean(current.overnight),
     )
-    .sort((a, b) => parseHm(a.start) - parseHm(b.start));
+    .sort((a, b) => {
+      const aStart = parseHm(a.start);
+      const bStart = parseHm(b.start);
+      const aKey =
+        !a.overnight && aStart < blockStart ? aStart + DAY_SECONDS : aStart;
+      const bKey =
+        !b.overnight && bStart < blockStart ? bStart + DAY_SECONDS : bStart;
+      return aKey - bKey;
+    });
   const index = siblings.findIndex((item) => item.id === current.id);
   if (index < 0) return null;
   const next = siblings[index + 1];

@@ -152,7 +152,7 @@ export async function buildRundown(
     }
   }
 
-  return { date, items: sortRundown(items) };
+  return { date, items: sortRundown(items, schedule, day) };
 }
 
 // Today's slots from the timetable, keeping a file that is already playing or finished.
@@ -212,5 +212,5 @@ export async function rebuildLiveDay(
     ),
   );
 
-  return { date: today, items: sortRundown(merged) };
+  return { date: today, items: sortRundown(merged, schedule, weekday()) };
 }

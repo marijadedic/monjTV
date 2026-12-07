@@ -1,5 +1,10 @@
 // A copy of progress while a day is placed.
-import type { Progress, RundownItem, Schedule } from "../../shared/types.ts";
+import type {
+  Day,
+  Progress,
+  RundownItem,
+  Schedule,
+} from "../../shared/types.ts";
 import { noteRandom } from "../schedule/progress.ts";
 import { sortRundown, sourceFolder } from "./item.ts";
 
@@ -24,9 +29,10 @@ export function notePicks(
   items: RundownItem[],
   schedule: Schedule,
   includeOvernight = false,
+  day?: Day,
 ): Progress {
   const next = cloneProgress(progress);
-  for (const item of sortRundown(items)) {
+  for (const item of sortRundown(items, schedule, day)) {
     if (item.overnight && !includeOvernight) continue;
     if (item.status === "skipped") continue;
     const block = schedule.blocks.find((entry) => entry.id === item.blockId);

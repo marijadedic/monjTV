@@ -7,8 +7,8 @@ import type {
   TodayRundown,
   TvBoard,
 } from "../../shared/types.ts";
-import { itemHasPassed } from "../../shared/window.ts";
-import { dateKey, nowSec } from "../clock/clock.ts";
+import { itemHasPassed, windowOn } from "../../shared/window.ts";
+import { dateKey, nowSec, parseHm } from "../clock/clock.ts";
 import { schedulePath, tvPath } from "../data/paths.ts";
 import { loadProgress } from "../schedule/progress.ts";
 import { loadSchedule } from "../schedule/schedule.ts";
@@ -18,6 +18,7 @@ import {
   leftoverCarry,
   mergeOvernight,
   plannedSpill,
+  recomputeBlockTimes,
   sortRundown,
 } from "./item.ts";
 import {
@@ -91,7 +92,11 @@ export async function syncBoard(fillAhead: boolean): Promise<BoardFile> {
     );
     byDate.set(today, {
       date: today,
-      items: sortRundown([...carry, ...stripped]),
+      items: sortRundown(
+        [...carry, ...stripped],
+        schedule,
+        weekdayOfKey(today),
+      ),
     });
   }
 
@@ -111,7 +116,12 @@ export async function syncBoard(fillAhead: boolean): Promise<BoardFile> {
       );
       byDate.set(today, {
         date: today,
-        items: mergeOvernight(built.items, carry),
+        items: mergeOvernight(
+          built.items,
+          carry,
+          schedule,
+          weekdayOfKey(today),
+        ),
       });
     } else {
       byDate.set(today, built);
@@ -126,7 +136,10 @@ export async function syncBoard(fillAhead: boolean): Promise<BoardFile> {
       undefined,
       scheduledRandomPaths(board.days, ""),
     );
-    byDate.set(yesterday, { date: yesterday, items: sortRundown(own.items) });
+    byDate.set(yesterday, {
+      date: yesterday,
+      items: sortRundown(own.items, schedule, weekdayOfKey(yesterday)),
+    });
   }
 
   if (fillAhead) {
@@ -135,6 +148,7 @@ export async function syncBoard(fillAhead: boolean): Promise<BoardFile> {
       byDate.get(today)!.items,
       schedule,
       true,
+      weekdayOfKey(today),
     );
     let previous = byDate.get(today)!;
     for (let offset = 1; offset <= TV_AHEAD; offset++) {
@@ -149,11 +163,24 @@ export async function syncBoard(fillAhead: boolean): Promise<BoardFile> {
           scheduledRandomPaths(board.days, ""),
         );
         const spill = plannedSpill(previous, schedule);
-        day = { date, items: sortRundown([...spill, ...own.items]) };
+        day = {
+          date,
+          items: sortRundown(
+            [...spill, ...own.items],
+            schedule,
+            weekdayOfKey(date),
+          ),
+        };
         byDate.set(date, day);
         progress = own.progress;
       } else {
-        progress = notePicks(progress, day.items, schedule);
+        progress = notePicks(
+          progress,
+          day.items,
+          schedule,
+          false,
+          weekdayOfKey(date),
+        );
       }
       previous = day;
     }
@@ -195,26 +222,86 @@ export async function savedToday(): Promise<TodayRundown> {
   );
 }
 
-// A planned row whose window has ended is skipped. Progress stays as it was.
-function closePassedSlots(board: BoardFile): boolean {
+// True when this airing is over, ignoring a skip that came from a wrong clock.
+function windowHasPassed(
+  item: RundownItem,
+  now: number,
+  blockStartSec?: number,
+): boolean {
+  return itemHasPassed({ ...item, status: "planned" }, now, blockStartSec);
+}
+
+// A planned row whose window has ended is skipped. A skip whose window is still
+// ahead goes back to planned. Progress stays as it was.
+function settleStatuses(
+  board: BoardFile,
+  schedule: Awaited<ReturnType<typeof loadSchedule>>,
+): boolean {
   const today = dateKey();
   const now = nowSec();
   const day = board.days.find((entry) => entry.date === today);
   if (!day) return false;
 
+  const weekday = weekdayOfKey(today);
   let changed = false;
   for (const item of day.items) {
-    if (item.status !== "planned") continue;
-    if (!itemHasPassed(item, now)) continue;
-    item.status = "skipped";
-    changed = true;
+    if (item.status !== "planned" && item.status !== "skipped") continue;
+    const block = schedule.blocks.find((entry) => entry.id === item.blockId);
+    const blockStart = block
+      ? parseHm(windowOn(block, weekday).start)
+      : undefined;
+    const passed = windowHasPassed(item, now, blockStart);
+    if (item.status === "planned" && passed) {
+      item.status = "skipped";
+      changed = true;
+    } else if (item.status === "skipped" && !passed) {
+      item.status = "planned";
+      changed = true;
+    }
   }
   return changed;
 }
 
-// Persist passed slots, then return the same board.
+// Put a playlist back in entry order. A video after midnight stays at the end.
+function repairPlaylistClocks(
+  board: BoardFile,
+  schedule: Awaited<ReturnType<typeof loadSchedule>>,
+): boolean {
+  const today = dateKey();
+  let changed = false;
+  for (const day of board.days) {
+    if (day.date < today) continue;
+    const weekday = weekdayOfKey(day.date);
+    for (const block of schedule.blocks) {
+      if (block.mode !== "playlist" || !block.items?.length) continue;
+      if (!block.days.includes(weekday)) continue;
+      const before = day.items
+        .filter((item) => item.blockId === block.id)
+        .map((item) => `${item.start}|${item.end}`)
+        .join("\n");
+      recomputeBlockTimes(day, block);
+      const after = day.items
+        .filter((item) => item.blockId === block.id)
+        .map((item) => `${item.start}|${item.end}`)
+        .join("\n");
+      if (before !== after) changed = true;
+    }
+    const sorted = sortRundown(day.items, schedule, weekday);
+    if (sorted.some((item, index) => item !== day.items[index])) {
+      day.items = sorted;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+// Persist passed slots and a corrected playlist clock, then return the same board.
 async function settlePassed(board: BoardFile): Promise<BoardFile> {
-  if (closePassedSlots(board)) await writeBoard(board);
+  const schedule = await loadSchedule();
+  const clocks = repairPlaylistClocks(board, schedule);
+  const passed = settleStatuses(board, schedule);
+  if (clocks || passed) await writeBoard(board);
+  if (clocks) scheduleAheadRebuild(new Set());
   return board;
 }
 
@@ -280,7 +367,13 @@ async function rebuildDaysAfterToday(changedIds?: Set<string>): Promise<void> {
 
     const stamp = dayFiles(live);
     const schedule = await loadSchedule();
-    let progress = notePicks(await loadProgress(), live.items, schedule, true);
+    let progress = notePicks(
+      await loadProgress(),
+      live.items,
+      schedule,
+      true,
+      weekdayOfKey(today),
+    );
     let previous = live;
 
     const days: DayRundown[] = [];
@@ -301,7 +394,14 @@ async function rebuildDaysAfterToday(changedIds?: Set<string>): Promise<void> {
         scheduledRandomPaths(board.days, ""),
       );
       const spill = plannedSpill(previous, schedule);
-      const day = { date, items: sortRundown([...spill, ...own.items]) };
+      const day = {
+        date,
+        items: sortRundown(
+          [...spill, ...own.items],
+          schedule,
+          weekdayOfKey(date),
+        ),
+      };
       days.push(day);
       previous = day;
       progress = own.progress;

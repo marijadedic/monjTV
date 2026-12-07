@@ -1,12 +1,12 @@
 // Keep next-episode slots in order across the week.
-import { shiftDateKey } from "../../shared/dates.ts";
+import { shiftDateKey, weekdayOfKey } from "../../shared/dates.ts";
 import type {
   DayRundown,
   Progress,
   RundownItem,
   Schedule,
 } from "../../shared/types.ts";
-import { DAY_SECONDS, itemHasPassed } from "../../shared/window.ts";
+import { DAY_SECONDS, itemHasPassed, windowOn } from "../../shared/window.ts";
 import { dateKey, nowSec, parseHm } from "../clock/clock.ts";
 import { loadProgress } from "../schedule/progress.ts";
 import { loadSchedule } from "../schedule/schedule.ts";
@@ -19,6 +19,17 @@ import {
 } from "./item.ts";
 import { lengthOf, nameOf, seriesFiles } from "./media.ts";
 import { inWindow } from "./range.ts";
+
+// This slot's start, so a video after midnight is not treated as already over.
+function blockStartOf(
+  schedule: Schedule,
+  item: RundownItem,
+  date: string,
+): number | undefined {
+  const block = schedule.blocks.find((entry) => entry.id === item.blockId);
+  if (!block) return undefined;
+  return parseHm(windowOn(block, weekdayOfKey(date)).start);
+}
 
 type SeriesCursor = {
   last?: string;
@@ -57,7 +68,11 @@ function firstUpcomingPath(
 ): string | undefined {
   for (const day of days) {
     if (day.date < today) continue;
-    for (const item of sortRundown(day.items)) {
+    for (const item of sortRundown(
+      day.items,
+      schedule,
+      weekdayOfKey(day.date),
+    )) {
       if (item.overnight) continue;
       if (seriesFolder(item, schedule) !== folder) continue;
       return item.path;
@@ -81,7 +96,11 @@ async function mirrorYesterdaySkips(
   const skippedCursor = new Map<string, string>();
   let changed = false;
 
-  for (const item of sortRundown(yesterday.items)) {
+  for (const item of sortRundown(
+    yesterday.items,
+    schedule,
+    weekdayOfKey(yesterday.date),
+  )) {
     if (item.overnight) continue;
 
     const folder = seriesFolder(item, schedule);
@@ -127,13 +146,19 @@ function syncOvernightCopies(
       (entry) => entry.date === shiftDateKey(day.date, -1),
     );
     if (!prev) continue;
-    const sources = sortRundown(prev.items).filter((item) => {
+    const sources = sortRundown(
+      prev.items,
+      schedule,
+      weekdayOfKey(prev.date),
+    ).filter((item) => {
       if (item.overnight || item.mode !== "next-episode") return false;
       return parseHm(item.start) + item.durationSec > DAY_SECONDS;
     });
-    const targets = sortRundown(day.items).filter(
-      (item) => item.overnight && item.mode === "next-episode",
-    );
+    const targets = sortRundown(
+      day.items,
+      schedule,
+      weekdayOfKey(day.date),
+    ).filter((item) => item.overnight && item.mode === "next-episode");
     const count = Math.min(sources.length, targets.length);
     for (let index = 0; index < count; index++) {
       const source = sources[index];
@@ -171,8 +196,8 @@ function applyTouched(
     const day = days.find((entry) => entry.date === date);
     const block = schedule.blocks.find((entry) => entry.id === blockId);
     if (!day || !block) continue;
-    day.items = sortRundown(day.items);
     recomputeBlockTimes(day, block);
+    day.items = sortRundown(day.items, schedule, weekdayOfKey(day.date));
   }
 }
 
@@ -217,7 +242,11 @@ export async function reflowSeries(board: BoardFile): Promise<boolean> {
 
   for (const day of days) {
     if (day.date < today) continue;
-    for (const item of sortRundown(day.items)) {
+    for (const item of sortRundown(
+      day.items,
+      schedule,
+      weekdayOfKey(day.date),
+    )) {
       if (item.overnight || item.mode !== "next-episode") continue;
       const folder = seriesFolder(item, schedule);
       if (!folder) continue;
@@ -232,7 +261,9 @@ export async function reflowSeries(board: BoardFile): Promise<boolean> {
       const played = item.status === "done" || item.status === "playing";
       const missed =
         item.status === "skipped" ||
-        (day.date === today && !played && itemHasPassed(item, now));
+        (day.date === today &&
+          !played &&
+          itemHasPassed(item, now, blockStartOf(schedule, item, day.date)));
 
       if (played) {
         cursor.last = item.path;
@@ -342,7 +373,11 @@ export async function continueShowAfter(
 
   for (const day of days) {
     if (day.date < origin.date) continue;
-    for (const item of sortRundown(day.items)) {
+    for (const item of sortRundown(
+      day.items,
+      schedule,
+      weekdayOfKey(day.date),
+    )) {
       if (seriesFolder(item, schedule) !== folder) continue;
       if (item.overnight) continue;
       if (!laterInWeek(day.date, item, origin)) continue;
@@ -351,7 +386,9 @@ export async function continueShowAfter(
       const played = item.status === "done" || item.status === "playing";
       const missed =
         item.status === "skipped" ||
-        (day.date === today && !played && itemHasPassed(item, now));
+        (day.date === today &&
+          !played &&
+          itemHasPassed(item, now, blockStartOf(schedule, item, day.date)));
 
       if (played) {
         cursor = item.path;

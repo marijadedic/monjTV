@@ -61,6 +61,12 @@ describe("a file's place on the clock", () => {
     assert.equal(itemHasPassed(film, 18 * 3600 + 30 * 60), false);
     assert.equal(itemHasPassed(film, 17 * 3600), false);
   });
+
+  it("has not passed when it starts after midnight in a slot that began earlier", () => {
+    const tail = { start: "00:10", durationSec: 30 * 60, status: "planned" };
+    assert.equal(itemHasPassed(tail, 8 * 3600, 22 * 3600), false);
+    assert.equal(itemHasPassed(tail, 8 * 3600), true);
+  });
 });
 
 describe("a slot's length on the clock", () => {

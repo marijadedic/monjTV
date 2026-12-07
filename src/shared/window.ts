@@ -126,6 +126,7 @@ export function itemStartsLater(
 }
 
 // Done, skipped, or a window that has already ended. The file on screen is not passed.
+// A start before the slot's own start is the part after midnight, still ahead today.
 export function itemHasPassed(
   item: {
     start: string;
@@ -134,9 +135,17 @@ export function itemHasPassed(
     status?: string;
   },
   now: number,
+  blockStartSec?: number,
 ): boolean {
   if (item.status === "playing") return false;
   if (item.status === "done" || item.status === "skipped") return true;
+  if (
+    blockStartSec != null &&
+    !item.overnight &&
+    secondsOf(item.start) < blockStartSec
+  ) {
+    return false;
+  }
   if (itemCoversNow(item, now)) return false;
   return !itemStartsLater(item, now);
 }
