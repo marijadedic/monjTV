@@ -15,6 +15,8 @@ import {
   maxPlayableSec,
   mergeOvernight,
   nextFrom,
+  nextStackedItem,
+  nextWakeSec,
   onAirItem,
   plannedSpill,
   recomputeBlockTimes,
@@ -449,6 +451,196 @@ describe("playlist times follow the files", () => {
       ["/films/a.mkv", "/films/b.mkv", "/films/c.mkv"],
     );
   });
+
+  it("does not move a video up to the morning when the day is sorted and timed again", () => {
+    const slot = block({
+      id: "pl",
+      mode: "playlist",
+      name: "Monday",
+      folder: "",
+      days: ["mon"],
+      start: "22:00",
+      end: "02:00",
+      lengthMin: 240,
+      items: [
+        { id: "a", mode: "specific-file", folder: "", file: "/films/a.mkv" },
+        {
+          id: "b",
+          mode: "specific-file",
+          folder: "",
+          file: "/films/b.mkv",
+          gapAfterMin: 10,
+        },
+        { id: "c", mode: "specific-file", folder: "", file: "/films/c.mkv" },
+      ],
+    });
+    const day = {
+      date: "2026-12-07",
+      items: [
+        row({
+          blockId: "pl",
+          path: "/films/c.mkv",
+          entryId: "c",
+          start: "00:10",
+          durationSec: 30 * 60,
+        }),
+        row({
+          blockId: "pl",
+          path: "/films/a.mkv",
+          entryId: "a",
+          start: "22:00",
+          durationSec: 60 * 60,
+        }),
+        row({
+          blockId: "pl",
+          path: "/films/b.mkv",
+          entryId: "b",
+          start: "23:00",
+          durationSec: 60 * 60,
+        }),
+      ],
+    };
+    recomputeBlockTimes(day, slot);
+    day.items = sortRundown(day.items);
+    recomputeBlockTimes(day, slot);
+    const byPath = new Map(day.items.map((item) => [item.path, item]));
+    assert.equal(byPath.get("/films/a.mkv")?.start, "22:00");
+    assert.equal(byPath.get("/films/b.mkv")?.start, "23:00");
+    assert.equal(byPath.get("/films/c.mkv")?.start, "00:10");
+    assert.deepEqual(
+      sortRundown(day.items, week([slot]), "mon").map((item) => item.path),
+      ["/films/a.mkv", "/films/b.mkv", "/films/c.mkv"],
+    );
+  });
+
+  it("uses that day's own start", () => {
+    const slot = block({
+      id: "pl",
+      mode: "playlist",
+      name: "Evening",
+      folder: "",
+      days: ["mon", "tue"],
+      start: "22:00",
+      end: "01:00",
+      lengthMin: 180,
+      starts: { tue: "21:00" },
+      items: [
+        { id: "a", mode: "specific-file", folder: "", file: "/films/a.mkv" },
+        { id: "b", mode: "specific-file", folder: "", file: "/films/b.mkv" },
+      ],
+    });
+    const day = {
+      date: "2026-11-24",
+      items: [
+        row({
+          blockId: "pl",
+          path: "/films/b.mkv",
+          entryId: "b",
+          start: "22:00",
+          durationSec: 45 * 60,
+        }),
+        row({
+          blockId: "pl",
+          path: "/films/a.mkv",
+          entryId: "a",
+          start: "22:00",
+          durationSec: 30 * 60,
+        }),
+      ],
+    };
+    recomputeBlockTimes(day, slot);
+    const byPath = new Map(day.items.map((item) => [item.path, item]));
+    assert.equal(byPath.get("/films/a.mkv")?.start, "21:00");
+    assert.equal(byPath.get("/films/a.mkv")?.end, "21:30");
+    assert.equal(byPath.get("/films/b.mkv")?.start, "21:30");
+    assert.equal(byPath.get("/films/b.mkv")?.end, "22:15");
+  });
+
+  it("starts the next video after a pause that crosses midnight", () => {
+    const slot = block({
+      id: "pl",
+      mode: "playlist",
+      name: "Monday",
+      folder: "",
+      days: ["mon"],
+      start: "23:00",
+      end: "01:00",
+      lengthMin: 120,
+      items: [
+        {
+          id: "a",
+          mode: "specific-file",
+          folder: "",
+          file: "/films/a.mkv",
+          gapAfterMin: 10,
+        },
+        { id: "b", mode: "specific-file", folder: "", file: "/films/b.mkv" },
+      ],
+    });
+    const day = {
+      date: "2026-12-07",
+      items: [
+        row({
+          blockId: "pl",
+          path: "/films/b.mkv",
+          entryId: "b",
+          start: "00:00",
+          durationSec: 30 * 60,
+        }),
+        row({
+          blockId: "pl",
+          path: "/films/a.mkv",
+          entryId: "a",
+          start: "00:00",
+          durationSec: 55 * 60,
+        }),
+      ],
+    };
+    recomputeBlockTimes(day, slot);
+    const byPath = new Map(day.items.map((item) => [item.path, item]));
+    assert.equal(byPath.get("/films/a.mkv")?.start, "23:00");
+    assert.equal(byPath.get("/films/a.mkv")?.end, "23:55");
+    assert.equal(byPath.get("/films/b.mkv")?.start, "00:05");
+    assert.equal(byPath.get("/films/b.mkv")?.end, "00:35");
+  });
+
+  it("leaves an overnight playlist row on the clock it was copied with", () => {
+    const slot = block({
+      id: "pl",
+      mode: "playlist",
+      name: "Monday",
+      folder: "",
+      days: ["mon"],
+      start: "22:00",
+      end: "02:00",
+      lengthMin: 240,
+      items: [
+        {
+          id: "a",
+          mode: "specific-file",
+          folder: "",
+          file: "/films/night.mkv",
+        },
+      ],
+    });
+    const day = {
+      date: "2026-11-24",
+      items: [
+        row({
+          blockId: "pl",
+          path: "/films/night.mkv",
+          entryId: "a",
+          start: "23:10",
+          end: "00:40",
+          durationSec: 4 * 3600,
+          overnight: true,
+        }),
+      ],
+    };
+    recomputeBlockTimes(day, slot);
+    assert.equal(day.items[0]?.start, "23:10");
+    assert.equal(day.items[0]?.end, "00:40");
+  });
 });
 
 describe("the previous day spills only what is still on", () => {
@@ -500,8 +692,18 @@ describe("the previous day spills only what is still on", () => {
       end: "02:00",
       lengthMin: 240,
       items: [
-        { id: "a", mode: "specific-file", folder: "", file: "/films/night.mkv" },
-        { id: "b", mode: "specific-file", folder: "", file: "/films/after.mkv" },
+        {
+          id: "a",
+          mode: "specific-file",
+          folder: "",
+          file: "/films/night.mkv",
+        },
+        {
+          id: "b",
+          mode: "specific-file",
+          folder: "",
+          file: "/films/after.mkv",
+        },
       ],
     });
     const spill = plannedSpill(
@@ -559,6 +761,320 @@ describe("the previous day spills only what is still on", () => {
       ],
     };
     assert.deepEqual(plannedSpill(previous, week([late])), []);
+  });
+});
+
+describe("the next morning keeps a video that starts after midnight", () => {
+  const playlist = block({
+    id: "late",
+    mode: "playlist",
+    name: "Monday",
+    folder: "",
+    days: ["mon"],
+    start: "22:00",
+    end: "02:00",
+    lengthMin: 240,
+    items: [
+      { id: "a", mode: "specific-file", folder: "", file: "/films/night.mkv" },
+      { id: "b", mode: "specific-file", folder: "", file: "/films/after.mkv" },
+    ],
+  });
+  const night = row({
+    blockId: "late",
+    path: "/films/night.mkv",
+    title: "Night",
+    start: "23:00",
+    end: "00:30",
+    durationSec: 90 * 60,
+  });
+  const after = row({
+    blockId: "late",
+    path: "/films/after.mkv",
+    title: "After",
+    start: "00:30",
+    end: "01:30",
+    durationSec: 60 * 60,
+  });
+
+  it("keeps that video until its own end, not only until the crossing film ends", () => {
+    assert.equal(blockLeftoverSec(playlist, "mon", [night, after]), 90 * 60);
+    assert.deepEqual(
+      leftoverCarry([night, after], week([playlist]), "mon", 20 * 60).map(
+        (item) => item.path,
+      ),
+      ["/films/night.mkv", "/films/after.mkv"],
+    );
+    assert.deepEqual(
+      leftoverCarry([night, after], week([playlist]), "mon", 60 * 60).map(
+        (item) => item.path,
+      ),
+      ["/films/after.mkv"],
+    );
+  });
+
+  it("carries that video when the crossing film is no longer on the day", () => {
+    assert.deepEqual(
+      leftoverCarry([after], week([playlist]), "mon", 60 * 60).map(
+        (item) => item.path,
+      ),
+      ["/films/after.mkv"],
+    );
+  });
+
+  it("keeps the later of two videos that start after midnight", () => {
+    const later = row({
+      blockId: "late",
+      path: "/films/later.mkv",
+      title: "Later",
+      start: "01:30",
+      end: "02:30",
+      durationSec: 60 * 60,
+    });
+    assert.equal(
+      blockLeftoverSec(playlist, "mon", [night, after, later]),
+      150 * 60,
+    );
+    assert.deepEqual(
+      leftoverCarry(
+        [night, after, later],
+        week([playlist]),
+        "mon",
+        2 * 3600,
+      ).map((item) => item.path),
+      ["/films/later.mkv"],
+    );
+  });
+
+  it("keeps the next video through a pause after the crossing film", () => {
+    const paused = block({
+      ...playlist,
+      items: playlist.items,
+    });
+    const nightEnds = row({
+      ...night,
+      end: "00:20",
+      durationSec: 80 * 60,
+    });
+    const afterPause = row({
+      ...after,
+      start: "00:40",
+      end: "01:40",
+      durationSec: 60 * 60,
+    });
+    assert.equal(
+      blockLeftoverSec(paused, "mon", [nightEnds, afterPause]),
+      100 * 60,
+    );
+    assert.deepEqual(
+      leftoverCarry(
+        [nightEnds, afterPause],
+        week([paused]),
+        "mon",
+        30 * 60,
+      ).map((item) => item.path),
+      ["/films/after.mkv"],
+    );
+  });
+});
+
+describe("a pause holds the next stacked video", () => {
+  const slot = block({
+    id: "pl",
+    mode: "playlist",
+    name: "Monday",
+    folder: "",
+    days: ["mon"],
+    start: "22:00",
+    end: "02:00",
+    lengthMin: 240,
+    items: [
+      {
+        id: "night",
+        mode: "specific-file",
+        folder: "",
+        file: "/films/night.mkv",
+        gapAfterMin: 20,
+      },
+      {
+        id: "after",
+        mode: "specific-file",
+        folder: "",
+        file: "/films/after.mkv",
+      },
+    ],
+  });
+  const night = row({
+    blockId: "pl",
+    path: "/films/night.mkv",
+    entryId: "night",
+    start: "22:00",
+    end: "23:50",
+    durationSec: 110 * 60,
+  });
+  const after = row({
+    blockId: "pl",
+    path: "/films/after.mkv",
+    entryId: "after",
+    start: "00:10",
+    end: "01:10",
+    durationSec: 60 * 60,
+  });
+
+  it("waits through a pause that crosses midnight, then plays the next video", () => {
+    const items = [after, night];
+    assert.equal(
+      nextStackedItem(items, night, slot, "mon", 23 * 3600 + 50 * 60),
+      null,
+    );
+    assert.equal(nextStackedItem(items, night, slot, "mon", 5 * 60), null);
+    assert.equal(
+      nextStackedItem(items, night, slot, "mon", 10 * 60)?.path,
+      "/films/after.mkv",
+    );
+    assert.equal(
+      nextStackedItem(items, night, slot, "mon", 15 * 60)?.path,
+      "/films/after.mkv",
+    );
+  });
+
+  it("joins the next video when the clock is already past its start", () => {
+    const evening = block({
+      ...slot,
+      items: [
+        {
+          id: "one",
+          mode: "specific-file",
+          folder: "",
+          file: "/films/one.mkv",
+          gapAfterMin: 10,
+        },
+        {
+          id: "two",
+          mode: "specific-file",
+          folder: "",
+          file: "/films/two.mkv",
+        },
+      ],
+    });
+    const first = row({
+      blockId: "pl",
+      path: "/films/one.mkv",
+      entryId: "one",
+      start: "22:00",
+      end: "22:50",
+      durationSec: 50 * 60,
+    });
+    const second = row({
+      blockId: "pl",
+      path: "/films/two.mkv",
+      entryId: "two",
+      start: "23:00",
+      end: "23:40",
+      durationSec: 40 * 60,
+    });
+    assert.equal(
+      nextStackedItem(
+        [second, first],
+        first,
+        evening,
+        "mon",
+        22 * 3600 + 55 * 60,
+      ),
+      null,
+    );
+    assert.equal(
+      nextStackedItem(
+        [second, first],
+        first,
+        evening,
+        "mon",
+        23 * 3600 + 5 * 60,
+      )?.path,
+      "/films/two.mkv",
+    );
+  });
+});
+
+describe("the player wakes for the next file", () => {
+  const slot = block({
+    id: "pl",
+    mode: "playlist",
+    name: "Monday",
+    folder: "",
+    days: ["mon"],
+    start: "22:00",
+    end: "02:00",
+    lengthMin: 240,
+  });
+  const evening = row({
+    blockId: "pl",
+    path: "/films/evening.mkv",
+    start: "23:30",
+    durationSec: 20 * 60,
+  });
+  const after = row({
+    blockId: "pl",
+    path: "/films/after.mkv",
+    start: "00:10",
+    durationSec: 50 * 60,
+  });
+
+  it("wakes at 00:10 when the clock is 23:50", () => {
+    assert.equal(
+      nextWakeSec([evening, after], week([slot]), "mon", 23 * 3600 + 50 * 60),
+      10 * 60,
+    );
+  });
+
+  it("wakes for the evening file while that start is still ahead", () => {
+    assert.equal(
+      nextWakeSec([after, evening], week([slot]), "mon", 23 * 3600),
+      23 * 3600 + 30 * 60,
+    );
+  });
+
+  it("wakes for a file later today before one that starts after midnight", () => {
+    const day = block({
+      id: "day",
+      mode: "playlist",
+      name: "Monday",
+      folder: "",
+      days: ["mon"],
+      start: "06:20",
+      end: "03:00",
+      lengthMin: 1240,
+    });
+    const morning = row({
+      blockId: "day",
+      path: "/shows/morning.mkv",
+      start: "10:00",
+      durationSec: 20 * 60,
+    });
+    const late = row({
+      blockId: "day",
+      path: "/films/late.mkv",
+      start: "00:10",
+      durationSec: 40 * 60,
+    });
+    assert.equal(
+      nextWakeSec([late, morning], week([day]), "mon", 8 * 3600),
+      10 * 3600,
+    );
+  });
+
+  it("does not wake for a film that already started yesterday", () => {
+    const crossing = row({
+      blockId: "pl",
+      path: "/films/night.mkv",
+      start: "22:00",
+      end: "01:00",
+      durationSec: 3 * 3600,
+      overnight: true,
+    });
+    assert.equal(
+      nextWakeSec([crossing, after], week([slot]), "mon", 5 * 60),
+      10 * 60,
+    );
   });
 });
 
@@ -687,6 +1203,56 @@ describe("a slot keeps its own rows", () => {
     const show = block({ id: "serial" });
     assert.equal(findBlock(week([show]), "serial")?.id, "serial");
     assert.equal(findBlock(week([show]), "missing"), undefined);
+  });
+
+  it("keeps a slot that starts after midnight ahead of the evening", () => {
+    const early = block({
+      id: "early",
+      days: ["mon"],
+      start: "00:30",
+      end: "02:00",
+      lengthMin: 90,
+      folder: "/films",
+      mode: "specific-file",
+    });
+    const late = block({
+      id: "late",
+      days: ["mon"],
+      start: "22:00",
+      end: "02:00",
+      lengthMin: 240,
+      folder: "",
+      mode: "playlist",
+      items: [],
+    });
+    const sorted = sortRundown(
+      [
+        row({
+          blockId: "late",
+          path: "/films/after.mkv",
+          start: "00:40",
+          durationSec: 30 * 60,
+        }),
+        row({
+          blockId: "late",
+          path: "/films/night.mkv",
+          start: "22:00",
+          durationSec: 3 * 3600,
+        }),
+        row({
+          blockId: "early",
+          path: "/films/early.mkv",
+          start: "00:30",
+          durationSec: 60 * 60,
+        }),
+      ],
+      week([early, late]),
+      "mon",
+    );
+    assert.deepEqual(
+      sorted.map((item) => item.path),
+      ["/films/early.mkv", "/films/night.mkv", "/films/after.mkv"],
+    );
   });
 
   it("lists a film that started yesterday ahead of a leftover that starts after midnight", () => {

@@ -32,6 +32,11 @@ describe("wall clock", () => {
     assert.equal(until, (23 * 60 + 12) * 60 * 1000);
   });
 
+  it("waits twenty minutes from 23:50 until 00:10", () => {
+    const now = new Date(2026, 11, 7, 23, 50, 0, 0);
+    assert.equal(msUntil(10 * 60, now), 20 * 60 * 1000);
+  });
+
   it("names the weekday and the calendar date", () => {
     const thursday = new Date(2026, 10, 26, 17, 12, 5);
     assert.equal(weekday(thursday), "thu");

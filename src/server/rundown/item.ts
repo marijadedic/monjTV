@@ -40,6 +40,7 @@ export function sourceFolder(item: RundownItem, block: ScheduleBlock): string {
 }
 
 // Seconds after midnight this block still occupies, from its files or its window.
+// A video that starts after midnight counts through its own end.
 export function blockLeftoverSec(
   block: ScheduleBlock,
   day: Day,
@@ -47,13 +48,14 @@ export function blockLeftoverSec(
 ): number {
   const placed = windowOn(block, day);
   if (block.mode !== "playlist") return leftoverMin(placed) * 60;
+  const blockStart = parseHm(placed.start);
   let leftover = 0;
   for (const item of items) {
     if (item.blockId !== block.id || item.overnight) continue;
-    leftover = Math.max(
-      leftover,
-      parseHm(item.start) + item.durationSec - DAY_SECONDS,
-    );
+    const start = parseHm(item.start);
+    const end = start + item.durationSec;
+    const pastMidnight = start < blockStart ? end : end - DAY_SECONDS;
+    leftover = Math.max(leftover, pastMidnight);
   }
   return Math.max(0, leftover);
 }
@@ -192,6 +194,77 @@ export function mergeOvernight(
     schedule,
     day,
   );
+}
+
+// Order of one stacked video. A start before the slot is after midnight.
+function stackedOrderSec(item: RundownItem, blockStart: number): number {
+  const start = parseHm(item.start);
+  if (item.overnight || start >= blockStart) return start;
+  return start + DAY_SECONDS;
+}
+
+// True while a pause is still open, including a pause that crosses midnight.
+function pauseStillOpen(
+  now: number,
+  nextStart: number,
+  blockStart: number,
+): boolean {
+  if (nextStart < blockStart && now >= blockStart) return true;
+  return now < nextStart;
+}
+
+// Clock time of the next planned file. A start before the slot is after midnight.
+export function nextWakeSec(
+  items: RundownItem[],
+  schedule: Schedule,
+  day: Day,
+  now: number,
+): number | null {
+  let wake: number | null = null;
+  let wakeKey = Number.POSITIVE_INFINITY;
+  for (const item of items) {
+    if (item.status !== "planned") continue;
+    const start = parseHm(item.start);
+    if (item.overnight && start + item.durationSec > DAY_SECONDS) continue;
+    const block = schedule.blocks.find((entry) => entry.id === item.blockId);
+    const blockStart = block ? parseHm(windowOn(block, day).start) : 0;
+    const key = start < blockStart ? start + DAY_SECONDS : start;
+    const nowKey = now < blockStart ? now + DAY_SECONDS : now;
+    if (key <= nowKey || key >= wakeKey) continue;
+    wake = start;
+    wakeKey = key;
+  }
+  return wake;
+}
+
+// The next stacked video. Nothing while a pause before that video is still open.
+export function nextStackedItem(
+  items: RundownItem[],
+  current: RundownItem,
+  block: ScheduleBlock,
+  day: Day,
+  now: number,
+): RundownItem | null {
+  if (block.mode !== "playlist" || block.id !== current.blockId) return null;
+  const blockStart = parseHm(windowOn(block, day).start);
+  const siblings = items
+    .filter(
+      (item) =>
+        item.blockId === current.blockId &&
+        Boolean(item.overnight) === Boolean(current.overnight),
+    )
+    .sort(
+      (a, b) => stackedOrderSec(a, blockStart) - stackedOrderSec(b, blockStart),
+    );
+  const index = siblings.findIndex((item) => item.id === current.id);
+  if (index < 0) return null;
+  const next = siblings[index + 1];
+  if (next?.status !== "planned") return null;
+  const entry = block.items?.find((item) => item.id === current.entryId);
+  const gap = entry?.gapAfterMin ?? 0;
+  if (gap > 0 && pauseStillOpen(now, parseHm(next.start), blockStart))
+    return null;
+  return next;
 }
 
 // Next file after the last completed one, wrapping to the start.

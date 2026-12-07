@@ -16,6 +16,8 @@ export {
   itemFits,
   joinOffset,
   maxPlayableSec,
+  nextStackedItem,
+  nextWakeSec,
   onAirItem,
 } from "./item.ts";
 export {

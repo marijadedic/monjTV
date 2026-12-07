@@ -16,6 +16,8 @@ import {
   ensureToday,
   joinOffset,
   loadToday,
+  nextStackedItem,
+  nextWakeSec,
   onAirItem,
   saveToday,
 } from "../rundown/index.ts";
@@ -512,11 +514,12 @@ async function playActiveIntermission(): Promise<void> {
 
 // Wake at a clock time inside the current block, such as the next episode.
 function armWaitUntil(atSec: number): void {
-  if (atSec <= nowSec()) return;
+  const wait = msUntil(atSec);
+  if (wait <= 0) return;
   waitingUntil = formatHm(atSec);
   waitTimer = setTimeout(() => {
     void playNow();
-  }, msUntil(atSec));
+  }, wait);
 }
 
 // Load an item in mpv at the clock offset and mark it playing.
@@ -572,19 +575,6 @@ async function playItem(item: RundownItem, offsetSec: number): Promise<void> {
   }
 }
 
-// Clock time of the next planned file that has not started.
-function nextPlannedStart(today: TodayRundown, now: number): number | null {
-  let wake: number | null = null;
-  for (const item of today.items) {
-    if (item.status !== "planned") continue;
-    const start = parseHm(item.start);
-    if (item.overnight && start + item.durationSec > DAY_SECONDS) continue;
-    if (start <= now) continue;
-    if (wake == null || start < wake) wake = start;
-  }
-  return wake;
-}
-
 function hasStarted(
   item: RundownItem,
   now: number,
@@ -635,7 +625,7 @@ async function playNow(): Promise<void> {
     }
   }
 
-  const wake = nextPlannedStart(today, now);
+  const wake = nextWakeSec(today.items, schedule, day, now);
   if (wake != null) {
     armWaitUntil(wake);
   } else {
@@ -672,31 +662,8 @@ function nextPlaylistItem(
   schedule: Awaited<ReturnType<typeof loadSchedule>>,
 ): RundownItem | null {
   const block = schedule.blocks.find((entry) => entry.id === current.blockId);
-  if (block?.mode !== "playlist") return null;
-  const blockStart = parseHm(windowOn(block, weekday()).start);
-  const siblings = today.items
-    .filter(
-      (item) =>
-        item.blockId === current.blockId &&
-        Boolean(item.overnight) === Boolean(current.overnight),
-    )
-    .sort((a, b) => {
-      const aStart = parseHm(a.start);
-      const bStart = parseHm(b.start);
-      const aKey =
-        !a.overnight && aStart < blockStart ? aStart + DAY_SECONDS : aStart;
-      const bKey =
-        !b.overnight && bStart < blockStart ? bStart + DAY_SECONDS : bStart;
-      return aKey - bKey;
-    });
-  const index = siblings.findIndex((item) => item.id === current.id);
-  if (index < 0) return null;
-  const next = siblings[index + 1];
-  if (next?.status !== "planned") return null;
-  const entry = (block.items ?? []).find((item) => item.id === current.entryId);
-  const gap = entry?.gapAfterMin ?? 0;
-  if (gap > 0 && nowSec() < parseHm(next.start)) return null;
-  return next;
+  if (!block) return null;
+  return nextStackedItem(today.items, current, block, weekday(), nowSec());
 }
 
 // Mark the finished item done and start the next one. Quit leaves it planned.
